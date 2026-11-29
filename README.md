@@ -44,5 +44,3 @@ Actuator는 `health`만 노출합니다.
 
 `develop` 대상 PR은 [CI](.github/workflows/ci.yml)의 `test` 검사를 통과해야 합니다. Squash merge 이후 [CD](.github/workflows/cd.yml)가 dev 서버에 배포합니다.
 README만 바뀌어도 `develop`에 머지하면 CD가 실행되며, 중지된 EC2는 배포 과정에서 자동으로 시작합니다.
-
-다이어그램은 [stack-diagram](https://github.com/caru-ini/stack-diagram)으로 만들었습니다. 아이콘은 AWS Architecture Icons, SVGL, Devicon, Lucide를 사용했습니다.
