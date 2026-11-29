@@ -78,25 +78,36 @@ install_file "$BUNDLE_DIR/$SERVICE.jar" "$NEW_RELEASE" 644
 ln -sfn "$NEW_RELEASE" "$CURRENT"
 log "current.jar → $(basename "$NEW_RELEASE") (이전: ${PREVIOUS:+$(basename "$PREVIOUS")})"
 
+# 재시작하고 health를 확인한다. 재시작 명령 실패도 실패로 돌려준다
+# (set -e로 스크립트가 중간에 끝나 롤백을 건너뛰지 않도록 if 조건 안에서 실행).
+restart_and_check() {
+  if ! systemctl restart "$SERVICE"; then
+    log "systemctl restart 실패"
+    return 1
+  fi
+  if ! wait_healthy; then
+    log "health 확인 실패 (${HEALTH_TIMEOUT}초 초과)"
+    return 1
+  fi
+}
+
 # 3. 재시작 후 health 확인
-systemctl restart "$SERVICE"
-if wait_healthy; then
+if restart_and_check; then
   log "배포 성공: $SHA"
   prune_releases
   exit 0
 fi
 
 # 4. 실패 시 직전 버전으로 롤백
-log "health 확인 실패 (${HEALTH_TIMEOUT}초 초과)"
 if [ -z "$PREVIOUS" ] || [ "$PREVIOUS" = "$NEW_RELEASE" ]; then
   log "되돌릴 이전 버전 없음. 배포 실패"
   exit 1
 fi
 ln -sfn "$PREVIOUS" "$CURRENT"
-systemctl restart "$SERVICE"
-if wait_healthy; then
+log "직전 버전으로 롤백: $(basename "$PREVIOUS")"
+if restart_and_check; then
   log "롤백 완료: $(basename "$PREVIOUS")"
 else
-  log "롤백 후에도 health 확인 실패. 수동 확인 필요"
+  log "롤백 후에도 서비스가 정상이 아님. 수동 확인 필요"
 fi
 exit 1

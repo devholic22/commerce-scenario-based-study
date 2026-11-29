@@ -14,10 +14,12 @@ setup() {
   mkdir -p "$APP_DIR/releases" "$SYSTEMD_DIR" "$WORK/bin" "$WORK/bundle"
   export CALLS="$WORK/calls.log"; : > "$CALLS"
 
-  # 가짜 systemctl: 호출만 기록한다.
+  # 가짜 systemctl: 호출을 기록한다. current.jar 내용이 "restartfail"이면 restart가 실패한다
+  # (systemd 재시작 횟수 제한 등으로 시작이 거부되는 상황).
   cat > "$WORK/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
+if [ "$1" = "restart" ] && [ "$(cat "$APP_DIR/current.jar" 2>/dev/null)" = "restartfail" ]; then exit 1; fi
 STUB
   # 가짜 curl: current.jar가 가리키는 파일 내용이 "bad"면 비정상으로 응답한다.
   cat > "$WORK/bin/curl" <<'STUB'
@@ -73,6 +75,24 @@ for i in 1 2 3 4 5; do make_bundle good; bash "$WORK/bundle/deploy.sh" "sha$i" >
 assert_eq 3 "$(ls "$APP_DIR/releases" | wc -l | tr -d ' ')" "남은 릴리스 수"
 assert_eq "$APP_DIR/releases/sha5.jar" "$(readlink "$APP_DIR/current.jar")" "current.jar 대상"
 [ -e "$APP_DIR/releases/sha1.jar" ] && { echo "  FAIL: 가장 오래된 릴리스가 남아 있음"; failures=$((failures + 1)); }
+
+# 6. 재시작 명령 자체가 실패: health 실패와 같은 롤백 경로를 탄다.
+run_case "systemctl restart가 실패하면 직전 릴리스로 롤백하고 실패한다"
+setup; make_bundle good
+bash "$WORK/bundle/deploy.sh" sha1 > /dev/null 2>&1
+make_bundle restartfail
+status=0; bash "$WORK/bundle/deploy.sh" sha2 > "$WORK/out.log" 2>&1 || status=$?
+assert_eq 1 "$status" "종료 코드"
+assert_eq "$APP_DIR/releases/sha1.jar" "$(readlink "$APP_DIR/current.jar")" "롤백 후 current.jar 대상"
+grep -q "롤백 완료" "$WORK/out.log" || { echo "  FAIL: 롤백 완료 메시지 없음"; failures=$((failures + 1)); }
+
+# 7. 롤백 재시작까지 실패: 스크립트가 중간에 끊기지 않고 수동 확인 메시지와 함께 실패한다.
+run_case "롤백 재시작도 실패하면 수동 확인 안내 후 실패한다"
+setup; echo restartfail > "$APP_DIR/releases/old.jar"; ln -sfn "$APP_DIR/releases/old.jar" "$APP_DIR/current.jar"
+make_bundle restartfail
+status=0; bash "$WORK/bundle/deploy.sh" sha2 > "$WORK/out.log" 2>&1 || status=$?
+assert_eq 1 "$status" "종료 코드"
+grep -q "수동 확인 필요" "$WORK/out.log" || { echo "  FAIL: 수동 확인 메시지 없음"; failures=$((failures + 1)); }
 
 # 5. 인자 누락: 사용법을 출력하고 실패한다.
 run_case "커밋 SHA 인자가 없으면 실패한다"
