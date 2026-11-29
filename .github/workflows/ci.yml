@@ -27,3 +27,6 @@ jobs:
 
       - name: Test
         run: ./gradlew test --console=plain
+
+      - name: Test deploy script
+        run: bash deploy/test/deploy_test.sh
