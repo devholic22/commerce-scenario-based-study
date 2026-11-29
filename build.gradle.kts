@@ -38,3 +38,8 @@ kotlin {
 tasks.withType<Test> {
 	useJUnitPlatform()
 }
+
+// 배포 스크립트가 고정된 파일 이름으로 JAR을 찾도록 한다.
+tasks.bootJar {
+	archiveFileName = "commerce-api.jar"
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=commerce-api (Spring Boot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=commerce
+Group=commerce
+WorkingDirectory=/opt/commerce-api
+ExecStart=/usr/bin/java -jar /opt/commerce-api/current.jar
+# Spring Boot는 SIGTERM을 받으면 143으로 종료한다. 정상 종료로 취급한다.
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
