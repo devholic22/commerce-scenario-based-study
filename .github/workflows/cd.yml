@@ -1,0 +1,138 @@
+name: CD (dev)
+
+# develop에 머지되면 dev 서버(commerce-api-dev)에 배포한다.
+# AWS 신뢰 정책이 develop 브랜치만 허용하므로 environment를 쓰지 않는다
+# (environment를 쓰면 OIDC sub 값이 바뀐다).
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-2
+  ARTIFACT_BUCKET: commerce-api-dev-artifacts-devholic22
+  INSTANCE_NAME: commerce-api-dev
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Test and build
+        run: |
+          ./gradlew test bootJar --console=plain
+          bash deploy/test/deploy_test.sh
+
+      - name: Assume deploy role (OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Find instance and start if stopped
+        id: instance
+        run: |
+          read -r INSTANCE_ID STATE <<< "$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=$INSTANCE_NAME" \
+                      "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+            --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text)"
+          if [ -z "${INSTANCE_ID:-}" ]; then
+            echo "::error::태그 Name=$INSTANCE_NAME 인스턴스를 찾지 못했습니다"; exit 1
+          fi
+          echo "instance=$INSTANCE_ID state=$STATE"
+          if [ "$STATE" = "stopping" ]; then
+            aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+            STATE=stopped
+          fi
+          if [ "$STATE" = "stopped" ]; then
+            aws ec2 start-instances --instance-ids "$INSTANCE_ID" > /dev/null
+            echo "started=true" >> "$GITHUB_OUTPUT"
+          fi
+          aws ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+          echo "id=$INSTANCE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for SSM agent
+        env:
+          INSTANCE_ID: ${{ steps.instance.outputs.id }}
+        run: |
+          for i in $(seq 1 30); do
+            STATUS="$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+              --query 'InstanceInformationList[0].PingStatus' --output text)"
+            echo "SSM ping: $STATUS ($i/30)"
+            [ "$STATUS" = "Online" ] && exit 0
+            sleep 10
+          done
+          echo "::error::SSM 에이전트가 Online이 되지 않았습니다"; exit 1
+
+      - name: Upload deploy bundle
+        run: |
+          mkdir -p bundle
+          cp build/libs/commerce-api.jar deploy/deploy.sh deploy/commerce-api.service bundle/
+          tar czf bundle.tgz -C bundle .
+          aws s3 cp bundle.tgz "s3://$ARTIFACT_BUCKET/commerce-api/$GITHUB_SHA.tgz" --only-show-errors
+
+      - name: Deploy with SSM Run Command
+        env:
+          INSTANCE_ID: ${{ steps.instance.outputs.id }}
+        run: |
+          cat > params.json <<EOF
+          {"commands": [
+            "set -euo pipefail",
+            "WORK=\$(mktemp -d)",
+            "aws s3 cp s3://$ARTIFACT_BUCKET/commerce-api/$GITHUB_SHA.tgz \$WORK/bundle.tgz --region $AWS_REGION --only-show-errors",
+            "tar xzf \$WORK/bundle.tgz -C \$WORK",
+            "bash \$WORK/deploy.sh $GITHUB_SHA",
+            "rm -rf \$WORK"
+          ]}
+          EOF
+          COMMAND_ID="$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "commerce-api ${GITHUB_SHA::7}" \
+            --parameters file://params.json \
+            --query Command.CommandId --output text)"
+          echo "command=$COMMAND_ID"
+          STATUS=Pending
+          for i in $(seq 1 60); do
+            sleep 5
+            STATUS="$(aws ssm get-command-invocation --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || echo Pending)"
+            case "$STATUS" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          echo "status=$STATUS"
+          [ "$STATUS" = "Success" ]
+
+      - name: Summary
+        if: always()
+        env:
+          STARTED: ${{ steps.instance.outputs.started }}
+        run: |
+          {
+            echo "### dev 배포 (${GITHUB_SHA::7})"
+            echo "- 결과: ${{ job.status }}"
+            if [ "$STARTED" = "true" ]; then
+              echo "- ⚠️ 이 워크플로가 꺼져 있던 서버를 켰습니다. 확인이 끝나면 EC2 콘솔에서 **인스턴스 중지**를 눌러 주세요."
+            else
+              echo "- 서버는 배포 전부터 켜져 있었습니다. 실습이 끝나면 중지해 주세요."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
