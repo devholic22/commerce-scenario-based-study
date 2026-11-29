@@ -34,3 +34,13 @@ Actuator는 `health`만 노출합니다.
 - `main`: 배포 기준 브랜치
 - `develop`: 개발 통합 브랜치 (기본 브랜치)
 - 기능 브랜치는 `develop`에서 분기하고, `develop` 대상 PR을 Squash merge합니다.
+
+## dev CI/CD
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dev-cicd-dark.png">
+  <img src="docs/dev-cicd.png" alt="develop 대상 PR의 CI 테스트부터 GitHub OIDC 인증, S3와 SSM을 통한 EC2 배포, 상태 확인 및 롤백까지의 흐름">
+</picture>
+
+`develop` 대상 PR은 [CI](.github/workflows/ci.yml)의 `test` 검사를 통과해야 합니다. Squash merge 이후 [CD](.github/workflows/cd.yml)가 dev 서버에 배포합니다.
+README만 바뀌어도 `develop`에 머지하면 CD가 실행되며, 중지된 EC2는 배포 과정에서 자동으로 시작합니다.
